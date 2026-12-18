@@ -544,8 +544,16 @@ def read_cs_to_relion_df(cs_file_path):
     Reads a CryoSPARC .cs file into a Pandas DataFrame.
     Excludes internal CryoSPARC bookkeeping fields (uid, import_sig).
     """
-    data = np.load(cs_file_path)
+    try:
+        # Exported .cs files carry many fields and exceed numpy's default header limit
+        data = np.load(cs_file_path, max_header_size=2 ** 30)
+    except TypeError:  # numpy < 1.24
+        data = np.load(cs_file_path)
     names = data.dtype.names
+    # Exported .cs paths start with '>': relative to the .cs folder, not the project
+    def decode_paths(vals):
+        if vals.dtype.kind == 'S': vals = np.char.decode(vals, 'utf-8')
+        return np.asarray([p[1:] if p.startswith('>') else p for p in vals])
     df_data = {}
     # 1. Track columns we have handled or want to ignore
     converted_cols = []
@@ -584,21 +592,17 @@ def read_cs_to_relion_df(cs_file_path):
         converted_cols.append('ctf/phase_shift_rad')
     # BLOB / IMAGES
     if 'blob/micrograph_blob/path' in names:
-        vals = data['blob/micrograph_blob/path']
-        if vals.dtype.kind == 'S': vals = np.char.decode(vals, 'utf-8')
-        df_data['rlnMicrographName'] = vals
+        df_data['rlnMicrographName'] = decode_paths(data['blob/micrograph_blob/path'])
         converted_cols.append('blob/micrograph_blob/path')
     if 'blob/path' in names:
-        vals = data['blob/path']
-        if vals.dtype.kind == 'S': vals = np.char.decode(vals, 'utf-8')
-        df_data['rlnImageName'] = vals
+        df_data['rlnImageName'] = decode_paths(data['blob/path'])
         converted_cols.append('blob/path')
     if 'blob/idx' in names and 'rlnImageName' in df_data:
         indices = data['blob/idx'] + 1
         df_data['rlnImageName'] = [f"{i}@{p}" for i, p in zip(indices, df_data['rlnImageName'])]
         converted_cols.append('blob/idx')
     if 'blob/psize_A' in names:
-        df_data['rlnPixelSize'] = data['blob/psize_A']
+        df_data['rlnImagePixelSize'] = data['blob/psize_A']
         df_data['rlnDetectorPixelSize'] = data['blob/psize_A']
         converted_cols.append('blob/psize_A')
     # ALIGNMENTS

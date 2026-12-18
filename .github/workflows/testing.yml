@@ -34,3 +34,4 @@ jobs:
           pytest xmipp_metadata/tests/test_image_handler.py
           pytest xmipp_metadata/tests/test_metadata.py
           pytest xmipp_metadata/tests/test_metadata_two_sets.py
+          pytest xmipp_metadata/tests/test_scipion_sqlite.py

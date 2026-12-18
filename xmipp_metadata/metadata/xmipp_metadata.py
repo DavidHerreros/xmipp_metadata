@@ -42,6 +42,7 @@ import starfile
 from xmipp_metadata.image_handler.image_handler import ImageHandler
 from xmipp_metadata.utils import emtable_2_pandas, relion_df_to_xmipp_labels, xmipp_df_to_relion_labels, read_cs_to_relion_df, write_dict_to_cs
 from xmipp_metadata.metadata.relion_tomo import tomo_star_to_tilt_particles
+from xmipp_metadata.metadata.scipion_sqlite import read_scipion_sqlite, write_scipion_sqlite
 from xmipp_metadata.metadata.warp_tomo import (_groups_are_tilt_series,
                                                has_warp_tilt_series_labels,
                                                warp_star_to_tilt_particles)
@@ -118,9 +119,11 @@ class XmippMetaData(object):
         # True once a tomography STAR file has been expanded to one row per tilt image
         self.isTomo = False
         self.tomoFormat = None
+        # Set properties and extra attributes of a Scipion sqlite, kept for writing it back
+        self._scipion = None
         if file_name:
             if isinstance(file_name, str):
-                if file_name.split(".")[-1] in ["xmd", "star", "cs"]:
+                if file_name.split(".")[-1] in ["xmd", "star", "cs", "sqlite"]:
                     self.read(file_name, readFrom, tomo=tomo,
                               tomograms_star=tomograms_star, tomo_kwargs=tomo_kwargs)
                 elif file_name.split(".")[-1] in ["stk", "mrcs"]:  # Create new metadata from images
@@ -258,14 +261,19 @@ class XmippMetaData(object):
                 self._finishRead()
                 return
 
+        if os.path.splitext(file_name)[1] == ".sqlite":
+            self.table, self._scipion = read_scipion_sqlite(file_name)
+            self._finishRead()
+            return
+
         if readFrom == "Auto":
-            try:
-                if os.path.splitext(file_name)[1] == ".cs":
-                    self.table = read_cs_to_relion_df(file_name)
-                else:
+            if os.path.splitext(file_name)[1] == ".cs":
+                self.table = read_cs_to_relion_df(file_name)
+            else:
+                try:
                     self.table = starfile.read(file_name)
-            except ValueError:
-                self.table = emtable_2_pandas(file_name)
+                except ValueError:
+                    self.table = emtable_2_pandas(file_name)
         elif readFrom == "Pandas":
             self.table = starfile.read(file_name)
         elif readFrom == "EMTable":
@@ -403,6 +411,9 @@ class XmippMetaData(object):
         '''
         Write current metadata to file
         '''
+        # Read before the image paths are rewritten relative to the output
+        header = self._imageHeader() if os.path.splitext(filename)[1] == ".sqlite" else (None, None)
+
         # Filename path
         filename_path = Path(filename).resolve().parent
 
@@ -433,12 +444,20 @@ class XmippMetaData(object):
                 image = self.getMetadataItems(idx, "image")[0]
                 image = composeImageRelPath(image, filename_path)
                 self.setMetaDataItems(image, idx, "image")
+            self._image_root = str(filename_path)
 
         if os.path.splitext(filename)[1] == ".star":
             table_to_write = xmipp_df_to_relion_labels(self.table)
         elif os.path.splitext(filename)[1] == ".cs":
             table_to_write = xmipp_df_to_relion_labels(self.table)
             write_dict_to_cs(table_to_write, filename)
+            return
+        elif os.path.splitext(filename)[1] == ".sqlite":
+            # Default columns padded with zeros at read time hold no data
+            padded = [c for c in self.DEFAULT_COLUMN_NAMES
+                      if c in self.table.columns and not self.table[c].astype(bool).any()]
+            write_scipion_sqlite(self.table.drop(columns=padded), filename, self._scipion,
+                                 sampling_rate=header[0], dimensions=header[1], overwrite=overwrite)
             return
         else:
             table_to_write = self.table
@@ -447,6 +466,16 @@ class XmippMetaData(object):
 
         if os.path.splitext(filename)[1] == ".star":
             self._stampRelionVersion(filename)
+
+    def _imageHeader(self):
+        '''Sampling rate and (x, y, 1) size of the first image, or Nones if it cannot be read.'''
+        try:
+            ih = getImageHandler(self._resolveImagePath(str(self.table["image"].iloc[0]).split("@")[-1]))
+            _, ny, nx = ih.getDimensions()
+            sr = ih.getSamplingRate()
+            return (float(sr) if sr and sr > 0 else None), (int(nx), int(ny), 1)
+        except Exception:
+            return None, None
 
     @staticmethod
     def _stampRelionVersion(filename):
